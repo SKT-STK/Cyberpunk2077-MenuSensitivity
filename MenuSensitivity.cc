@@ -5,8 +5,6 @@
 #include <RED4ext/RED4ext.hpp>
 #include <atomic>
 #include <cmath>
-#include <filesystem>
-#include <string>
 
 #pragma comment(lib, "User32.lib")
 
@@ -17,8 +15,10 @@ RED4ext::v1::PluginHandle g_handle;
 const RED4ext::v1::Sdk* g_sdk = nullptr;
 HMODULE g_module = nullptr;
 
-std::atomic<bool> g_cursorVisible{false};
 std::atomic<unsigned> g_scale{100};
+
+constexpr uint64_t kCameraLookCooldownMs = 150;
+std::atomic<uint64_t> g_lastCameraLookMs{0};
 float g_restX = 0.0f;
 float g_restY = 0.0f;
 
@@ -26,6 +26,12 @@ decltype(&GetRawInputData) g_origData = nullptr;
 decltype(&GetRawInputBuffer) g_origBuffer = nullptr;
 void* g_dataTarget = nullptr;
 void* g_bufferTarget = nullptr;
+
+bool IsCameraLookActive() {
+  const uint64_t now = GetTickCount64();
+  const uint64_t last = g_lastCameraLookMs.load(std::memory_order_relaxed);
+  return last != 0 && (now - last) < kCameraLookCooldownMs;
+}
 
 LONG ScaleAxis(LONG aDelta, float* aRest) {
   const float value = static_cast<float>(aDelta) * (float)(g_scale.load() / 100.f) + *aRest;
@@ -41,7 +47,7 @@ void Scale(RAWINPUT* aInput, const char* aSource, std::atomic<bool>* aSeen) {
   if (!(*aSeen).exchange(true))
     g_sdk->logger->InfoF(g_handle, "Mouse input arrives via %s, flags=0x%X", aSource, aInput->data.mouse.usFlags);
 
-  if ((aInput->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) || !g_cursorVisible.load())
+  if ((aInput->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) || IsCameraLookActive())
     return;
 
   static std::atomic<bool> logged{false};
@@ -51,6 +57,7 @@ void Scale(RAWINPUT* aInput, const char* aSource, std::atomic<bool>* aSeen) {
   (*aInput).data.mouse.lLastX = ScaleAxis(aInput->data.mouse.lLastX, &g_restX);
   (*aInput).data.mouse.lLastY = ScaleAxis(aInput->data.mouse.lLastY, &g_restY);
 }
+
 
 UINT WINAPI DetourData(HRAWINPUT aRaw, UINT aCommand, LPVOID aData, PUINT aSize, UINT aHeaderSize) {
   static std::atomic<bool> seen{false};
@@ -71,25 +78,11 @@ UINT WINAPI DetourBuffer(PRAWINPUT aData, PUINT aSize, UINT aHeaderSize) {
   return count;
 }
 
-std::filesystem::path PluginDir() {
-  wchar_t path[MAX_PATH]{};
-  GetModuleFileNameW(g_module, path, MAX_PATH);
-  return std::filesystem::path(path).parent_path();
-}
-
 bool Hook(const char* aName, void* aDetour, void** aOriginal, void** aTarget) {
   *aTarget = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"user32.dll"), aName));
   const bool ok = *aTarget && g_sdk->hooking->Attach(g_handle, *aTarget, aDetour, aOriginal);
   g_sdk->logger->InfoF(g_handle, "Hook %s: %s", aName, ok ? "ok" : "FAILED");
   return ok;
-}
-
-void SetCursorVisible(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, void*, int64_t) {
-  bool visible = false;
-  RED4ext::GetParameter(aFrame, &visible);
-  (*aFrame).code++;
-  if (g_cursorVisible.exchange(visible) != visible)
-    g_sdk->logger->InfoF(g_handle, "Cursor visible=%d", visible ? 1 : 0);
 }
 
 void SetScale(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, void*, int64_t) {
@@ -101,18 +94,24 @@ void SetScale(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, void*, int64_
   g_sdk->logger->InfoF(g_handle, "Scale=%d", g_scale.load());
 }
 
+void NotifyCameraLook(RED4ext::IScriptable*, RED4ext::CStackFrame* aFrame, void*, int64_t) {
+  (*aFrame).code++;
+  g_lastCameraLookMs.store(GetTickCount64(), std::memory_order_relaxed);
+}
+
 void RegisterTypes() {}
 
 void Register(const char* aName, RED4ext::ScriptingFunction_t<void*> aHandler, const char* aType, const char* aParam) {
   auto func = RED4ext::CGlobalFunction::Create(aName, aName, aHandler);
   (*func).flags = {.isNative = true, .isStatic = true};
-  func->AddParam(aType, aParam);
+  if (aType && aParam)
+    func->AddParam(aType, aParam);
   RED4ext::CRTTISystem::Get()->RegisterFunction(func);
 }
 
 void PostRegisterTypes() {
-  Register("MenuSens_SetCursorVisible", &SetCursorVisible, "Bool", "visible");
   Register("MenuSens_SetScale", &SetScale, "Uint32", "scale");
+  Register("MenuSens_NotifyCameraLook", &NotifyCameraLook, nullptr, nullptr);
 }
 } // namespace
 
@@ -131,9 +130,6 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle aHandle, RED4e
     auto rtti = RED4ext::CRTTISystem::Get();
     rtti->AddRegisterCallback(RegisterTypes);
     rtti->AddPostRegisterCallback(PostRegisterTypes);
-
-    const auto script = (PluginDir() / L"MenuSensitivity.reds").wstring();
-    aSdk->scripts->Add(aHandle, script.c_str());
 
     Hook("GetRawInputData", reinterpret_cast<void*>(&DetourData), reinterpret_cast<void**>(&g_origData), &g_dataTarget);
     Hook("GetRawInputBuffer", reinterpret_cast<void*>(&DetourBuffer), reinterpret_cast<void**>(&g_origBuffer), &g_bufferTarget);

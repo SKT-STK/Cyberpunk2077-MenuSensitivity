@@ -1,14 +1,15 @@
-public static native func MenuSens_SetCursorVisible(visible: Bool) -> Void
 public static native func MenuSens_SetScale(scale: Uint32) -> Void
+public static native func MenuSens_NotifyCameraLook() -> Void
 
-@wrapMethod(CursorGameController)
-protected cb func OnInitialize() -> Bool {
-  MenuSens_SetCursorVisible(false);
-  return wrappedMethod();
-}
-
-@wrapMethod(CursorGameController)
-protected cb func OnSetCursorVisibility(isVisible: Bool) -> Bool {
-  MenuSens_SetCursorVisible(isVisible);
-  return wrappedMethod(isVisible);
+@wrapMethod(PlayerPuppet)
+protected cb func OnAction(action: ListenerAction, consumer: ListenerActionConsumer) -> Bool {
+  let result = wrappedMethod(action, consumer);
+  let actionName = NameToString(ListenerAction.GetName(action));
+  if Equals(actionName, "CameraMouseX") || Equals(actionName, "CameraMouseY") {
+    let val = ListenerAction.GetValue(action);
+    if val != 0.0 {
+      MenuSens_NotifyCameraLook();
+    }
+  }
+  return result;
 }
