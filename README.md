@@ -1,4 +1,4 @@
-# RestartButton - Adds a "Restart Game" button to the pause menu
+# RestartButton - Adds a "Menu Mouse Sensitivity %" slider to the Native Settings UI menu
 
 Sourcecode: <https://github.com/SKT-STK/Cyberpunk2077-MenuSensitivity>
 
