@@ -13,3 +13,6 @@ drag and drop bin, red4ext, and r6 folders into the main Cyberpunk2077 directory
 - RED4ext  
 - redscript  
 - Native Settings UI  
+
+### 3rd party  
+RED4ext.SDK courtesy of: <https://github.com/wopss/RED4ext.SDK>  
